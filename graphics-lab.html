@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ONE PLANET — Graphics Lab 1</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:#06080e;color:#e4edf6;font:14px system-ui,sans-serif}main{max-width:800px;margin:auto;height:100vh;height:100dvh;display:flex;flex-direction:column;padding:10px 12px max(10px,env(safe-area-inset-bottom));gap:7px}header{display:flex;justify-content:space-between;align-items:center}h1{font-size:16px;letter-spacing:2px;margin:0}small{color:#91a4b8}#scene{flex:1;min-height:0;position:relative;background:#050810;border:1px solid #1d293a;border-radius:12px;overflow:hidden}canvas{width:100%;height:100%;display:block;touch-action:none}#error{position:absolute;inset:0;overflow:auto;white-space:pre-wrap;padding:15px;background:#26151a;color:#ffd3cf;font:12px monospace}#error[hidden]{display:none}button,select{color:#e4edf6;background:#14202d;border:1px solid #32475a;border-radius:8px;min-height:42px;padding:8px 10px;font:inherit}button{cursor:pointer}button:disabled{opacity:.5}#controls{display:flex;gap:6px;align-items:center}select{flex:1;min-width:0}#diagnostics{display:flex;justify-content:space-between;gap:8px;font:11px monospace;color:#9eb1c3}a{color:#a6c7e8;font-size:12px}#info{margin:0;font-size:11px;color:#8fa2b5}
+</style></head><body><main><header><h1>ONE PLANET · LAB 1</h1><a href="./">Основная игра</a></header><div id="scene"><canvas id="canvas" aria-label="Процедурная планета"></canvas><pre id="error" hidden></pre></div><div id="controls"><select id="preset" aria-label="Тип планеты"><option value="0">Землеподобная</option><option value="1">Магматическая</option><option value="2">Ледяная</option><option value="3">Каменистая</option><option value="4">Газовый гигант</option><option value="5">Океаническая</option></select><button id="new" aria-label="Новый тестовый мир">Новая</button><button id="pause" aria-label="Пауза вращения">Ⅱ</button><button id="minus" aria-label="Уменьшить">−</button><button id="plus" aria-label="Увеличить">+</button></div><div id="diagnostics"><span id="status">Запуск GPU...</span><span id="seed"></span></div><p id="info">Вращайте планету пальцем. Это отдельный стенд графики, сохранение игры не меняется.</p></main>
+<script>
+"use strict";
+const canvas=document.getElementById("canvas"),error=document.getElementById("error"),status=document.getElementById("status"),seedLabel=document.getElementById("seed"),preset=document.getElementById("preset");
+const vs=`#version 300 es
+in vec2 position;
+void main(){gl_Position=vec4(position,0.,1.);}
+`;
+const fs=`#version 300 es
+precision highp float;
+out vec4 frag;
+uniform vec2 resolution;
+uniform float time,seed,yaw,tilt,zoom;
+uniform int kind;
+const vec3 L=vec3(-.650,.390,.652);
+float hash(vec3 p){p=fract(p*vec3(.1031,.11369,.13787));p+=dot(p,p.yzx+19.19);return fract((p.x+p.y)*p.z);}
+float noise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);}
+float fbm(vec3 p){float v=0.,a=.51;for(int i=0;i<5;i++){v+=a*noise(p);p=p*2.04+vec3(7.1,3.7,5.3);a*=.49;}return v;}
+float ridge(vec3 p){return 1.-abs(noise(p)*2.-1.);}
+vec3 rotate(vec3 p){float c=cos(yaw),s=sin(yaw),d=cos(tilt),e=sin(tilt);p=vec3(p.x,d*p.y-e*p.z,e*p.y+d*p.z);return vec3(c*p.x+s*p.z,p.y,-s*p.x+c*p.z);}
+vec3 key(){return vec3(seed*.137,seed*.091,seed*.173);}
+float terrain(vec3 v){vec3 k=key();vec3 warp=vec3(noise(v*2.2+k),noise(v*2.2+k+17.),noise(v*2.2+k+29.))-.5;float c=fbm(v*2.4+warp*1.7+k);float m=pow(ridge(v*13.+k),3.)*smoothstep(.46,.68,c);return c+.095*m+.035*noise(v*65.+k);}
+float relief(vec3 v,float h,float sea){return h+.025*ridge(v*42.+key())*smoothstep(sea+.01,sea+.13,h);}
+float crater(vec3 p){vec3 g=floor(p),f=fract(p);float val=0.;for(int i=0;i<2;i++)for(int j=0;j<2;j++)for(int k=0;k<2;k++){vec3 o=vec3(float(i),float(j),float(k));vec3 c=g+o;vec3 r=vec3(hash(c+1.),hash(c+9.),hash(c+31.));float d=length(f-o-r*.6+.3)/(.18+.24*hash(c+44.));val+=.08*exp(-pow((d-.93)*8.,2.))-.08*(1.-smoothstep(.12,.92,d));}return val;}
+vec3 stars(vec2 p){vec3 c=vec3(.0006,.001,.0024);float neb=fbm(vec3(p*1.6,3.));c+=vec3(.009,.013,.028)*pow(neb,3.)*exp(-pow((p.y-.3*p.x)*1.3,2.));for(int i=0;i<3;i++){vec2 a=p*(49.+float(i)*43.),cell=floor(a);float h=hash(vec3(cell,float(i)+1.));vec2 pos=vec2(hash(vec3(cell,12.)),hash(vec3(cell,33.)));float d=length(fract(a)-(.15+.7*pos));float b=exp(-d*d/(.005+.009*h))*step(.984,h);c+=b*mix(vec3(.6,.78,1.),vec3(1.,.75,.47),pos.x)*(.35+.5*h);}return c;}
+vec3 airColor(){if(kind==1)return vec3(.8,.20,.045);if(kind==2)return vec3(.25,.51,.82);if(kind==4)return vec3(.65,.42,.25);return vec3(.11,.35,.85);}
+float cloudField(vec3 v){vec3 k=key();vec3 drift=v*6.7+vec3(time*.024,0.,time*.012)+k;float curl=fbm(drift*.53);return smoothstep(.48,.71,fbm(drift+vec3(curl*2.,-curl*1.3,curl*.8)));}
+void main(){
+ vec2 p=(2.*gl_FragCoord.xy-resolution)/min(resolution.x,resolution.y);
+ vec3 bg=stars(p);float radius=.72*zoom;vec2 q=p/radius;float d=length(q),r2=dot(q,q);vec3 color=bg;
+ float sea=kind==5?.65:.48;float air=kind==3?0.:kind==1?.26:kind==4?.64:.78;vec3 ac=airColor();
+ if(d<1.){
+  float z=sqrt(max(0.,1.-r2));vec3 n=vec3(q,z),v=rotate(n),k=key();float ndl=dot(n,L),day=max(0.,ndl),tw=smoothstep(-.13,.19,ndl);
+  float h=terrain(v),detail=noise(v*94.+k),micro=noise(v*185.+k),moist=fbm(v*4.8+k+67.);
+  float water=0.,ice=0.,emission=0.;vec3 albedo=vec3(.21,.16,.11);float bump=0.;
+  if(kind==4){
+   float band=sin(v.y*34.+fbm(v*5.+k)*6.+fbm(v*17.+k+time*.018)*1.7);
+   float threads=sin(v.y*144.+fbm(v*12.+k)*8.);
+   float a=clamp(.48+.24*band+.08*threads+.22*(moist-.5),0.,1.);
+   albedo=mix(vec3(.19,.075,.035),vec3(.85,.59,.32),a);
+   float storm=exp(-dot((v-vec3(.74,-.27,.61))*vec3(2.8,7.,2.8),(v-vec3(.74,-.27,.61))*vec3(2.8,7.,2.8)));
+   albedo=mix(albedo,vec3(.66,.19,.085)*(.75+.35*sin(19.*moist)),storm*.8);
+  }else{
+   float rocky=kind==3?1.:0.;float h0=relief(v,h,sea);
+   vec3 tl=normalize(L-n*ndl+vec3(.001));vec3 vl=rotate(normalize(n+tl*.010));
+   float hn=relief(vl,terrain(vl),sea);
+   bump=clamp((h0-hn)*6.,-.27,.27);
+   float mountain=smoothstep(sea+.09,sea+.24,h);
+   float dry=smoothstep(.43,.70,1.-moist+.16*abs(v.y));
+   vec3 stone=mix(vec3(.16,.105,.070),vec3(.42,.32,.22),clamp(detail*.55+moist*.45,0.,1.));
+   vec3 vegetation=mix(vec3(.035,.095,.026),vec3(.16,.25,.065),detail);
+   vec3 desert=mix(vec3(.28,.17,.075),vec3(.63,.44,.24),detail);
+   albedo=mix(vegetation,desert,dry);
+   albedo=mix(albedo,stone,mountain*.82);albedo*=.76+.29*detail+.09*micro;
+   if(kind==0||kind==5){water=1.-smoothstep(sea-.004,sea+.005,h);float depth=clamp((sea-h)*6.,0.,1.);vec3 ocean=mix(vec3(.014,.25,.26),vec3(.003,.021,.082),smoothstep(.04,.76,depth));float beach=(1.-water)*(1.-smoothstep(sea+.006,sea+.024,h));albedo=mix(albedo,vec3(.55,.42,.22),beach*.88);albedo=mix(albedo,ocean,water);ice=smoothstep(.78,.96,abs(v.y)+.12*(moist-.5))+smoothstep(.72,.87,h)*.7;ice=clamp(ice,0.,1.);}
+   if(kind==2){ice=.76+.24*smoothstep(.24,.68,h);albedo=mix(vec3(.045,.12,.19),vec3(.31,.51,.65),detail);}
+   if(kind==3){float c=crater(v*9.+k);albedo=stone*(.78+.35*detail+c*2.);bump+=c*.35;}
+   if(kind==1){float cracks=1.-smoothstep(.008,.056,abs(h+.05*(detail-.5)-.49));float thin=pow(ridge(v*28.+k),15.);emission=clamp(cracks*.9+thin*.18,0.,1.)*(.75+.25*sin(time*.75+detail*9.));albedo=mix(vec3(.055,.028,.022)*(1.+detail),vec3(.33,.045,.009),emission);}
+   vec3 snow=mix(vec3(.27,.43,.57),vec3(.83,.89,.93),detail*.6+micro*.4);
+   albedo=mix(albedo,snow,ice);
+  }
+  float diffuse=clamp(ndl+bump*(1.-water),0.,1.);float soft=smoothstep(-.08,.09,ndl);
+  vec3 lit=albedo*(vec3(.006,.009,.015)+vec3(1.,.91,.80)*diffuse*1.55);
+  vec3 H=normalize(L+vec3(0.,0.,1.));float spec=pow(max(dot(n,H),0.),110.)*water*(1.-ice)*soft;
+  lit+=vec3(.85,.94,1.)*spec*.62;
+  lit+=emission*vec3(1.8,.24,.015);
+  if(kind==0||kind==5||kind==2){
+   vec3 cv=rotate(normalize(vec3(q,sqrt(max(0.,1.025*1.025-r2)))));
+   float cloud=cloudField(cv)*(kind==2?.55:.9);float shadow=cloudField(rotate(normalize(n+L*.036)));
+   lit*=1.-shadow*.40*day;vec3 cloudLit=vec3(.72,.78,.85)*(.018+day*1.37);
+   lit=mix(lit,cloudLit,cloud*.94);
+  }
+  float limb=pow(1.-z,2.2);lit+=ac*air*limb*(.03+.42*tw);color=lit;
+ }
+ if(d>=1.&&d<1.105&&air>0.){float altitude=(d-1.);float path=sqrt(max(0.,1.105*1.105-d*d));float scattering=exp(-altitude*49.)*path;float illumination=smoothstep(-.25,.32,dot(normalize(vec3(q,.10)),L));color+=ac*scattering*air*(.10+1.8*illumination);}
+ color=1.-exp(-max(color,0.)*1.28);color=pow(color,vec3(1./2.2));frag=vec4(color,1.);
+}
+`;
+let gl,program,buf,uniforms={},seed=12345,yaw=0,tilt=.12,zoom=1,paused=false,clock=0,last=0,frames=0,fpsSince=0,fps=0,quality=1,slow=0,fast=0,drag=null,lost=false;
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+function fail(message){error.hidden=false;error.textContent=message;status.textContent="GPU: ошибка";lost=true;}
+function shader(type,source){const sh=gl.createShader(type);gl.shaderSource(sh,source);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));return sh;}
+function init(){gl=canvas.getContext("webgl2",{alpha:false,antialias:false,powerPreference:"high-performance"});if(!gl)throw Error("WebGL 2 недоступен. Попробуйте открыть ссылку в Chrome. Резервная упрощённая графика намеренно отключена.");const a=shader(gl.VERTEX_SHADER,vs),b=shader(gl.FRAGMENT_SHADER,fs);program=gl.createProgram();gl.attachShader(program,a);gl.attachShader(program,b);gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);const loc=gl.getAttribLocation(program,"position");gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);for(const name of ["resolution","time","seed","yaw","tilt","zoom","kind"])uniforms[name]=gl.getUniformLocation(program,name);status.textContent="WebGL 2 · GPU";}
+function resize(){let dpr=Math.min(window.devicePixelRatio||1,2);let scale=Math.min(dpr,1100/Math.max(canvas.clientWidth,canvas.clientHeight))*quality;const w=Math.max(1,Math.round(canvas.clientWidth*scale)),h=Math.max(1,Math.round(canvas.clientHeight*scale));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h);}}
+function frame(t){if(lost)return;const dt=last?Math.min(.1,(t-last)/1000):0;last=t;if(!paused){clock+=dt;yaw+=dt*.07;}if(!fpsSince)fpsSince=t;frames++;if(t-fpsSince>1000){fps=Math.round(frames*1000/(t-fpsSince));frames=0;fpsSince=t;if(fps<24){slow++;fast=0;}else if(fps>48){fast++;slow=0;}else{slow=0;fast=0;}if(slow>=2){quality=Math.max(.55,quality-.12);slow=0;}if(fast>=5){quality=Math.min(1,quality+.1);fast=0;}status.textContent="WebGL 2 · "+fps+" FPS · "+canvas.width+"×"+canvas.height;}
+ resize();gl.uniform2f(uniforms.resolution,canvas.width,canvas.height);gl.uniform1f(uniforms.time,clock);gl.uniform1f(uniforms.seed,seed%100003*.013);gl.uniform1f(uniforms.yaw,yaw);gl.uniform1f(uniforms.tilt,tilt);gl.uniform1f(uniforms.zoom,zoom);gl.uniform1i(uniforms.kind,Number(preset.value));gl.drawArrays(gl.TRIANGLE_STRIP,0,4);requestAnimationFrame(frame);}
+function newSeed(){seed=(Math.random()*4294967296)>>>0;yaw=0;seedLabel.textContent="SEED "+seed;}
+document.getElementById("new").onclick=newSeed;document.getElementById("pause").onclick=e=>{paused=!paused;e.currentTarget.textContent=paused?"▶":"Ⅱ";};document.getElementById("minus").onclick=()=>zoom=clamp(zoom-.10,.55,1.30);document.getElementById("plus").onclick=()=>zoom=clamp(zoom+.10,.55,1.30);
+canvas.addEventListener("pointerdown",e=>{drag=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId);});canvas.addEventListener("pointermove",e=>{if(!drag)return;yaw+=(e.clientX-drag[0])*.008;tilt=clamp(tilt+(e.clientY-drag[1])*.008,-1.45,1.45);drag=[e.clientX,e.clientY];});for(const name of ["pointerup","pointercancel"])canvas.addEventListener(name,()=>drag=null);canvas.addEventListener("webglcontextlost",e=>{e.preventDefault();fail("GPU-контекст потерян. Перезагрузите страницу.");});
+seedLabel.textContent="SEED "+seed;try{init();requestAnimationFrame(frame);}catch(e){fail(String(e));}
+</script></body></html>
